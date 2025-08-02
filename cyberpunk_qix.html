@@ -154,7 +154,8 @@
             speed: 3,
             onBorder: true,
             trail: [],
-            drawing: false
+            drawing: false,
+            startBoundaryPoint: null
         };
         
         // Qix entities
@@ -162,21 +163,21 @@
         const sparx = [];
         
         // Game boundaries and claimed areas
-        const boundaries = [];
         const claimedAreas = [];
         let totalGameArea = canvas.width * canvas.height;
         
+        // Current playable area (starts as entire canvas, gets reduced by claimed areas)
+        let playableAreas = [{
+            points: [
+                {x: 0, y: 0}, 
+                {x: canvas.width, y: 0},
+                {x: canvas.width, y: canvas.height}, 
+                {x: 0, y: canvas.height}
+            ]
+        }];
+        
         // Initialize game
         function init() {
-            // Create border
-            boundaries.push({
-                points: [
-                    {x: 0, y: 0}, {x: canvas.width, y: 0},
-                    {x: canvas.width, y: canvas.height}, {x: 0, y: canvas.height}
-                ],
-                closed: true
-            });
-            
             // Create Qix
             for (let i = 0; i < 2; i++) {
                 qixEntities.push({
@@ -189,23 +190,22 @@
                 });
             }
             
-            // Create sparx on outer boundary
+            // Create sparx
             sparx.push({
                 x: 0,
                 y: 0,
                 speed: 2,
                 direction: 1,
-                boundaryIndex: 0,
+                areaIndex: 0,
                 position: 0
             });
             
-            // Add second sparx moving in opposite direction
             sparx.push({
                 x: canvas.width,
                 y: 0,
                 speed: 2,
                 direction: -1,
-                boundaryIndex: 0,
+                areaIndex: 0,
                 position: canvas.width
             });
             
@@ -232,23 +232,25 @@
             
             // Check if moving from border
             if (player.onBorder && (newX !== player.x || newY !== player.y)) {
-                if (!isOnBorder(newX, newY)) {
+                if (!isOnAnyBoundary(newX, newY)) {
                     player.drawing = true;
                     player.onBorder = false;
+                    player.startBoundaryPoint = {x: player.x, y: player.y};
                     player.trail = [{x: player.x, y: player.y}];
                 }
             }
             
             // Check if returning to border while drawing
-            if (player.drawing && isOnBorder(newX, newY)) {
+            if (player.drawing && isOnAnyBoundary(newX, newY)) {
                 player.trail.push({x: newX, y: newY});
                 
                 // Complete the area capture
-                completeAreaCapture();
+                completeAreaCapture({x: newX, y: newY});
                 
                 player.drawing = false;
                 player.onBorder = true;
                 player.trail = [];
+                player.startBoundaryPoint = null;
             }
             
             // Update position if valid
@@ -262,73 +264,104 @@
             }
         }
         
-        function completeAreaCapture() {
-            if (player.trail.length < 3) return;
+        function completeAreaCapture(endPoint) {
+            if (player.trail.length < 3 || !player.startBoundaryPoint) return;
             
-            // Find where we started and ended
-            const startPoint = player.trail[0];
-            const endPoint = player.trail[player.trail.length - 1];
+            const startPoint = player.startBoundaryPoint;
             
-            // Get the boundary path to close the shape
-            const boundaryPath = getBoundaryConnectionPath(startPoint, endPoint);
+            // Find which boundaries contain the start and end points
+            const startBoundary = findBoundaryContainingPoint(startPoint);
+            const endBoundary = findBoundaryContainingPoint(endPoint);
             
-            // Create complete polygon
-            const completePolygon = [...player.trail, ...boundaryPath];
+            if (!startBoundary || !endBoundary) return;
             
-            if (completePolygon.length >= 3) {
-                // Check if this creates a valid new area (not inside existing claimed areas)
-                if (!isPolygonInsideClaimedArea(completePolygon)) {
-                    // Determine which areas this polygon splits and claim the appropriate one
-                    const newArea = determineAreaToClaim(completePolygon);
-                    
-                    if (newArea) {
-                        claimedAreas.push({
-                            points: newArea,
-                            closed: true
-                        });
-                        
-                        const polygonArea = calculatePolygonArea(newArea);
-                        calculateClaimedPercentage();
-                        gameState.score += Math.floor(polygonArea / 50);
-                        
-                        // Check win condition
-                        if (gameState.claimedArea >= 75) {
-                            nextLevel();
-                        }
-                    }
+            let boundaryPath1, boundaryPath2;
+            
+            if (startBoundary.type === endBoundary.type && startBoundary.index === endBoundary.index) {
+                // Both points are on the same boundary
+                boundaryPath1 = getBoundaryPath(startBoundary.points, startPoint, endPoint, true);
+                boundaryPath2 = getBoundaryPath(startBoundary.points, startPoint, endPoint, false);
+            } else {
+                // Points are on different boundaries - this is more complex
+                // For now, try to connect via the outer boundary or find a connecting path
+                const connectionPath = findConnectionPath(startBoundary, endBoundary, startPoint, endPoint);
+                if (!connectionPath) return;
+                
+                boundaryPath1 = connectionPath;
+                boundaryPath2 = []; // In this case, we only have one valid polygon
+            }
+            
+            // Create possible polygons
+            const polygon1 = [...player.trail, ...boundaryPath1];
+            const polygon2 = boundaryPath2.length > 0 ? [...player.trail, ...boundaryPath2] : null;
+            
+            // Determine which polygon to claim
+            let polygonToClaim = polygon1;
+            
+            if (polygon2) {
+                const area1 = calculatePolygonArea(polygon1);
+                const area2 = calculatePolygonArea(polygon2);
+                const qix1 = countQixInPolygon(polygon1);
+                const qix2 = countQixInPolygon(polygon2);
+                
+                if (qix1 !== qix2) {
+                    // Claim the area with fewer Qix
+                    polygonToClaim = qix1 < qix2 ? polygon1 : polygon2;
+                } else {
+                    // Claim the smaller area
+                    polygonToClaim = area1 < area2 ? polygon1 : polygon2;
                 }
             }
-        }
-        
-        function getBoundaryConnectionPath(startPoint, endPoint) {
-            // Find which boundary or claimed area the points are on
-            const startBoundary = findPointBoundary(startPoint);
-            const endBoundary = findPointBoundary(endPoint);
             
-            if (!startBoundary || !endBoundary) return [];
+            // Validate the polygon
+            if (calculatePolygonArea(polygonToClaim) < 100) return; // Too small
             
-            // If both points are on the same boundary, connect along that boundary
-            if (startBoundary.index === endBoundary.index && startBoundary.type === endBoundary.type) {
-                return getPathAlongBoundary(startBoundary, startPoint, endPoint);
+            // Add the claimed area
+            claimedAreas.push({
+                points: polygonToClaim
+            });
+            
+            // Update playable areas by removing the claimed area
+            updatePlayableAreas();
+            
+            // Calculate score
+            const claimedAreaSize = calculatePolygonArea(polygonToClaim);
+            gameState.score += Math.floor(claimedAreaSize / 50);
+            
+            // Update claimed percentage
+            calculateClaimedPercentage();
+            
+            // Check win condition
+            if (gameState.claimedArea >= 75) {
+                nextLevel();
             }
-            
-            // Different boundaries - for now, simple connection
-            // In full Qix, this would involve complex boundary traversal
-            return [];
         }
         
-        function findPointBoundary(point) {
+        function findBoundaryContainingPoint(point) {
             const tolerance = 12;
             
-            // Check outer boundary first
+            // Check outer canvas boundary first
             if (isPointOnOuterBoundary(point, tolerance)) {
-                return { type: 'outer', index: 0, boundary: getOuterBoundary() };
+                return {
+                    type: 'outer',
+                    index: 0,
+                    points: [
+                        {x: 0, y: 0}, 
+                        {x: canvas.width, y: 0},
+                        {x: canvas.width, y: canvas.height}, 
+                        {x: 0, y: canvas.height}
+                    ]
+                };
             }
             
             // Check claimed area boundaries
             for (let i = 0; i < claimedAreas.length; i++) {
-                if (isPointOnPath(point.x, point.y, claimedAreas[i].points, tolerance)) {
-                    return { type: 'claimed', index: i, boundary: claimedAreas[i].points };
+                if (isPointOnBoundary(point, claimedAreas[i].points)) {
+                    return {
+                        type: 'claimed',
+                        index: i,
+                        points: claimedAreas[i].points
+                    };
                 }
             }
             
@@ -342,124 +375,185 @@
                     Math.abs(point.y - canvas.height) <= tolerance);
         }
         
-        function getOuterBoundary() {
-            return [
-                {x: 0, y: 0}, {x: canvas.width, y: 0},
-                {x: canvas.width, y: canvas.height}, {x: 0, y: canvas.height}
-            ];
-        }
-        
-        function getPathAlongBoundary(boundaryInfo, startPoint, endPoint) {
-            if (boundaryInfo.type === 'outer') {
-                return getPathAlongOuterBoundary(startPoint, endPoint);
-            } else {
-                // For claimed areas, return empty for now (direct connection)
+        function findConnectionPath(startBoundary, endBoundary, startPoint, endPoint) {
+            // Handle connections between different boundaries
+            if (startBoundary.type === 'outer' && endBoundary.type === 'outer') {
+                // Both on outer boundary - use existing logic
+                return getBoundaryPath(startBoundary.points, startPoint, endPoint, true);
+            }
+            
+            if (startBoundary.type === 'claimed' && endBoundary.type === 'outer') {
+                // From claimed area to outer boundary - create connecting path
+                return createConnectingPath(startPoint, endPoint, startBoundary, endBoundary);
+            }
+            
+            if (startBoundary.type === 'outer' && endBoundary.type === 'claimed') {
+                // From outer boundary to claimed area - create connecting path
+                return createConnectingPath(startPoint, endPoint, startBoundary, endBoundary);
+            }
+            
+            if (startBoundary.type === 'claimed' && endBoundary.type === 'claimed') {
+                // Between two claimed areas - direct connection for now
                 return [];
             }
+            
+            return [];
         }
         
-        function getPathAlongOuterBoundary(startPoint, endPoint) {
-            // Determine edges and create path
-            const startEdge = getPointEdge(startPoint);
-            const endEdge = getPointEdge(endPoint);
+        function createConnectingPath(startPoint, endPoint, startBoundary, endBoundary) {
+            // For connections between different boundary types, we need to find
+            // a path that creates a valid polygon. This is complex, so for now
+            // we'll create a simplified connection via the outer boundary
             
-            if (startEdge === endEdge) {
-                return []; // Direct connection on same edge
+            if (startBoundary.type === 'claimed' && endBoundary.type === 'outer') {
+                // Find the closest outer boundary points and connect through them
+                const closestOuterToStart = findClosestPointOnOuterBoundary(startPoint);
+                const closestOuterToEnd = findClosestPointOnOuterBoundary(endPoint);
+                
+                if (closestOuterToStart && closestOuterToEnd) {
+                    const outerBoundary = [
+                        {x: 0, y: 0}, 
+                        {x: canvas.width, y: 0},
+                        {x: canvas.width, y: canvas.height}, 
+                        {x: 0, y: canvas.height}
+                    ];
+                    
+                    const pathToOuter = [closestOuterToStart];
+                    const pathAlongOuter = getBoundaryPath(outerBoundary, closestOuterToStart, closestOuterToEnd, true);
+                    
+                    return [...pathToOuter, ...pathAlongOuter];
+                }
             }
             
-            // Add corner points between edges
-            const path = [];
-            const corners = [
-                {x: 0, y: 0},           // top-left (0)
-                {x: canvas.width, y: 0}, // top-right (1)
-                {x: canvas.width, y: canvas.height}, // bottom-right (2)
-                {x: 0, y: canvas.height} // bottom-left (3)
+            // Fallback: direct connection
+            return [];
+        }
+        
+        function findClosestPointOnOuterBoundary(point) {
+            const candidates = [
+                {x: point.x, y: 0}, // Top edge
+                {x: canvas.width, y: point.y}, // Right edge
+                {x: point.x, y: canvas.height}, // Bottom edge
+                {x: 0, y: point.y} // Left edge
             ];
             
-            const edgeToCorner = {
-                'top': [0, 1],
-                'right': [1, 2], 
-                'bottom': [2, 3],
-                'left': [3, 0]
-            };
+            // Find the closest valid boundary point
+            let closest = null;
+            let minDist = Infinity;
             
-            const startCorners = edgeToCorner[startEdge];
-            const endCorners = edgeToCorner[endEdge];
+            candidates.forEach(candidate => {
+                if (candidate.x >= 0 && candidate.x <= canvas.width && 
+                    candidate.y >= 0 && candidate.y <= canvas.height) {
+                    const dist = Math.sqrt(
+                        (candidate.x - point.x) ** 2 + (candidate.y - point.y) ** 2
+                    );
+                    if (dist < minDist) {
+                        minDist = dist;
+                        closest = candidate;
+                    }
+                }
+            });
             
-            // Find shortest path between edge corners
-            // This is simplified - should choose the shorter path around the rectangle
-            if (startCorners && endCorners) {
-                // Simple case: add one connecting corner if needed
-                const sharedCorner = startCorners.find(c => endCorners.includes(c));
-                if (!sharedCorner) {
-                    // No shared corner, need to go around
-                    path.push(corners[startCorners[1]]); // End corner of start edge
+            return closest;
+        }
+
+        function getBoundaryPath(boundaryPoints, startPoint, endPoint, clockwise) {
+            // Find the indices of start and end points on the boundary
+            const startIndex = findClosestPointIndex(boundaryPoints, startPoint);
+            const endIndex = findClosestPointIndex(boundaryPoints, endPoint);
+            
+            if (startIndex === -1 || endIndex === -1) return [];
+            
+            const path = [];
+            let currentIndex = startIndex;
+            
+            if (clockwise) {
+                while (currentIndex !== endIndex) {
+                    currentIndex = (currentIndex + 1) % boundaryPoints.length;
+                    path.push({...boundaryPoints[currentIndex]});
+                }
+            } else {
+                while (currentIndex !== endIndex) {
+                    currentIndex = (currentIndex - 1 + boundaryPoints.length) % boundaryPoints.length;
+                    path.push({...boundaryPoints[currentIndex]});
                 }
             }
             
             return path;
         }
         
-        function isPolygonInsideClaimedArea(polygon) {
-            // Check if the polygon is entirely within any existing claimed area
-            return claimedAreas.some(area => {
-                return polygon.every(point => isPointInPolygon(point.x, point.y, area.points));
-            });
+        function findClosestPointIndex(points, targetPoint) {
+            let closestIndex = -1;
+            let minDistance = Infinity;
+            
+            for (let i = 0; i < points.length; i++) {
+                // Check distance to point
+                const pointDist = Math.sqrt(
+                    (points[i].x - targetPoint.x) ** 2 + 
+                    (points[i].y - targetPoint.y) ** 2
+                );
+                
+                // Also check distance to edge
+                const nextIndex = (i + 1) % points.length;
+                const edgeDist = distanceToLineSegment(
+                    targetPoint.x, targetPoint.y,
+                    points[i].x, points[i].y,
+                    points[nextIndex].x, points[nextIndex].y
+                );
+                
+                const distance = Math.min(pointDist, edgeDist);
+                
+                if (distance < minDistance) {
+                    minDistance = distance;
+                    closestIndex = i;
+                }
+            }
+            
+            return minDistance < 15 ? closestIndex : -1;
         }
         
-        function determineAreaToClaim(polygon) {
-            // For simplified version, return the polygon itself
-            // In full Qix, this would analyze which side of the line contains fewer Qix
+        function isPointOnBoundary(point, boundaryPoints) {
+            const tolerance = 12;
             
-            // Basic validation: make sure polygon has reasonable area
-            const area = calculatePolygonArea(polygon);
-            if (area < 100) return null; // Too small
-            
-            return polygon;
+            for (let i = 0; i < boundaryPoints.length; i++) {
+                const p1 = boundaryPoints[i];
+                const p2 = boundaryPoints[(i + 1) % boundaryPoints.length];
+                const dist = distanceToLineSegment(point.x, point.y, p1.x, p1.y, p2.x, p2.y);
+                if (dist <= tolerance) return true;
+            }
+            return false;
         }
         
-        function getPointEdge(point) {
-            const tolerance = 10;
-            
-            if (Math.abs(point.y) <= tolerance) return 'top';
-            if (Math.abs(point.x - canvas.width) <= tolerance) return 'right';
-            if (Math.abs(point.y - canvas.height) <= tolerance) return 'bottom';
-            if (Math.abs(point.x) <= tolerance) return 'left';
-            
-            // Find closest edge if not clearly on one
-            const distances = [
-                {edge: 'top', dist: point.y},
-                {edge: 'right', dist: canvas.width - point.x},
-                {edge: 'bottom', dist: canvas.height - point.y},
-                {edge: 'left', dist: point.x}
-            ];
-            
-            return distances.reduce((min, curr) => curr.dist < min.dist ? curr : min).edge;
-        }
-        
-        function isOnBorder(x, y) {
+        function isOnAnyBoundary(x, y) {
             const tolerance = 8;
-            // Check canvas boundaries
+            
+            // Check outer canvas boundaries
             if (x <= tolerance || x >= canvas.width - tolerance || 
                 y <= tolerance || y >= canvas.height - tolerance) {
                 return true;
             }
+            
             // Check claimed area boundaries
-            return claimedAreas.some(area => isPointOnPath(x, y, area.points, tolerance));
+            return claimedAreas.some(area => isPointOnBoundary({x, y}, area.points));
+        }
+        
+        function updatePlayableAreas() {
+            // Recalculate playable areas by subtracting claimed areas from the original canvas
+            playableAreas = [{
+                points: [
+                    {x: 0, y: 0}, 
+                    {x: canvas.width, y: 0},
+                    {x: canvas.width, y: canvas.height}, 
+                    {x: 0, y: canvas.height}
+                ]
+            }];
+            
+            // In a more complex implementation, you would subtract claimed areas from playable areas
+            // For now, we'll keep it simple and just track claimed areas separately
         }
         
         function isValidMove(x, y) {
             return x >= 0 && x <= canvas.width && y >= 0 && y <= canvas.height;
-        }
-        
-        function isPointOnPath(x, y, points, tolerance = 2) {
-            for (let i = 0; i < points.length; i++) {
-                const p1 = points[i];
-                const p2 = points[(i + 1) % points.length];
-                const dist = distanceToLineSegment(x, y, p1.x, p1.y, p2.x, p2.y);
-                if (dist <= tolerance) return true;
-            }
-            return false;
         }
         
         function distanceToLineSegment(px, py, x1, y1, x2, y2) {
@@ -475,13 +569,12 @@
         }
         
         function calculateClaimedPercentage() {
-            // Simplified calculation - count pixels inside claimed areas
             let claimedPixels = 0;
-            const sampleRate = 4; // Sample every 4th pixel for performance
+            const sampleRate = 4;
             
             for (let x = 0; x < canvas.width; x += sampleRate) {
                 for (let y = 0; y < canvas.height; y += sampleRate) {
-                    if (isPointInClaimedArea(x, y)) {
+                    if (isPointInAnyClaimedArea(x, y)) {
                         claimedPixels++;
                     }
                 }
@@ -490,7 +583,7 @@
             gameState.claimedArea = Math.floor((claimedPixels * sampleRate * sampleRate / totalGameArea) * 100);
         }
         
-        function isPointInClaimedArea(x, y) {
+        function isPointInAnyClaimedArea(x, y) {
             return claimedAreas.some(area => isPointInPolygon(x, y, area.points));
         }
         
@@ -507,17 +600,14 @@
         
         function updateQix() {
             qixEntities.forEach(qix => {
-                // Store previous position for collision handling
                 const prevX = qix.x;
                 const prevY = qix.y;
                 
-                // Update position
                 qix.x += qix.vx;
                 qix.y += qix.vy;
                 
                 // Check if Qix would enter a claimed area
-                if (isPointInClaimedArea(qix.x, qix.y)) {
-                    // Reverse direction and stay out of claimed area
+                if (isPointInAnyClaimedArea(qix.x, qix.y)) {
                     qix.x = prevX;
                     qix.y = prevY;
                     qix.vx *= -1;
@@ -541,7 +631,6 @@
                     qix.vx += (Math.random() - 0.5) * 0.5;
                     qix.vy += (Math.random() - 0.5) * 0.5;
                     
-                    // Limit speed
                     const speed = Math.sqrt(qix.vx * qix.vx + qix.vy * qix.vy);
                     if (speed > 4) {
                         qix.vx = (qix.vx / speed) * 4;
@@ -549,7 +638,6 @@
                     }
                 }
                 
-                // Add to trail
                 qix.trail.push({x: qix.x, y: qix.y});
                 if (qix.trail.length > 20) qix.trail.shift();
                 
@@ -573,28 +661,16 @@
         
         function updateSparx() {
             sparx.forEach(spark => {
-                const prevPos = spark.position;
+                // Move along boundaries (simplified for now)
+                spark.x += spark.speed * spark.direction;
                 
-                // Move along current boundary
-                spark.position += spark.speed * spark.direction;
-                
-                // Get current boundary info
-                const boundary = getCurrentBoundary(spark);
-                if (!boundary) return;
-                
-                const boundaryLength = getBoundaryLength(boundary);
-                
-                // Wrap around boundary
-                if (spark.position >= boundaryLength) {
-                    spark.position = 0;
-                } else if (spark.position < 0) {
-                    spark.position = boundaryLength - 1;
+                if (spark.x >= canvas.width) {
+                    spark.x = canvas.width;
+                    spark.direction = -1;
+                } else if (spark.x <= 0) {
+                    spark.x = 0;
+                    spark.direction = 1;
                 }
-                
-                // Update x,y coordinates based on boundary
-                const coords = getBoundaryCoordinates(boundary, spark.position);
-                spark.x = coords.x;
-                spark.y = coords.y;
                 
                 // Check collision with player
                 const distToPlayer = Math.sqrt((spark.x - player.x) ** 2 + (spark.y - player.y) ** 2);
@@ -604,71 +680,12 @@
             });
         }
         
-        function getCurrentBoundary(spark) {
-            // For now, sparx move on outer boundary and claimed area boundaries
-            // This is simplified - in a full implementation, sparx would choose boundaries
-            if (spark.boundaryIndex === undefined) spark.boundaryIndex = 0;
-            
-            if (spark.boundaryIndex === 0) {
-                // Outer boundary
-                return {
-                    type: 'outer',
-                    points: [
-                        {x: 0, y: 0}, {x: canvas.width, y: 0},
-                        {x: canvas.width, y: canvas.height}, {x: 0, y: canvas.height}
-                    ]
-                };
-            } else if (claimedAreas.length > 0) {
-                // Move on a claimed area boundary
-                const areaIndex = (spark.boundaryIndex - 1) % claimedAreas.length;
-                return {
-                    type: 'claimed',
-                    points: claimedAreas[areaIndex].points
-                };
-            }
-            
-            return null;
-        }
-        
-        function getBoundaryLength(boundary) {
-            let length = 0;
-            for (let i = 0; i < boundary.points.length; i++) {
-                const p1 = boundary.points[i];
-                const p2 = boundary.points[(i + 1) % boundary.points.length];
-                length += Math.sqrt((p2.x - p1.x) ** 2 + (p2.y - p1.y) ** 2);
-            }
-            return length;
-        }
-        
-        function getBoundaryCoordinates(boundary, position) {
-            let currentLength = 0;
-            
-            for (let i = 0; i < boundary.points.length; i++) {
-                const p1 = boundary.points[i];
-                const p2 = boundary.points[(i + 1) % boundary.points.length];
-                const segmentLength = Math.sqrt((p2.x - p1.x) ** 2 + (p2.y - p1.y) ** 2);
-                
-                if (position <= currentLength + segmentLength) {
-                    // Position is on this segment
-                    const t = (position - currentLength) / segmentLength;
-                    return {
-                        x: p1.x + t * (p2.x - p1.x),
-                        y: p1.y + t * (p2.y - p1.y)
-                    };
-                }
-                
-                currentLength += segmentLength;
-            }
-            
-            // Fallback to first point
-            return boundary.points[0];
-        }
-        
         function loseLife() {
             gameState.lives--;
             player.drawing = false;
             player.onBorder = true;
             player.trail = [];
+            player.startBoundaryPoint = null;
             player.x = 0;
             player.y = 300;
             
@@ -682,6 +699,16 @@
             gameState.claimedArea = 0;
             claimedAreas.length = 0;
             
+            // Reset playable areas
+            playableAreas = [{
+                points: [
+                    {x: 0, y: 0}, 
+                    {x: canvas.width, y: 0},
+                    {x: canvas.width, y: canvas.height}, 
+                    {x: 0, y: canvas.height}
+                ]
+            }];
+            
             // Add more Qix
             qixEntities.push({
                 x: canvas.width/2 + Math.random() * 200 - 100,
@@ -692,12 +719,13 @@
                 color: `hsl(${Math.random() * 360}, 100%, 50%)`
             });
             
-            // Reset player to boundary
+            // Reset player
             player.x = 0;
             player.y = 300;
             player.onBorder = true;
             player.drawing = false;
             player.trail = [];
+            player.startBoundaryPoint = null;
         }
         
         function endGame() {
@@ -720,19 +748,29 @@
             player.onBorder = true;
             player.drawing = false;
             player.trail = [];
+            player.startBoundaryPoint = null;
             
             qixEntities.length = 0;
             claimedAreas.length = 0;
             sparx.length = 0;
             
+            playableAreas = [{
+                points: [
+                    {x: 0, y: 0}, 
+                    {x: canvas.width, y: 0},
+                    {x: canvas.width, y: canvas.height}, 
+                    {x: 0, y: canvas.height}
+                ]
+            }];
+            
             document.getElementById('gameOver').style.display = 'none';
             init();
         }
         
-        function countQixInArea(area) {
+        function countQixInPolygon(points) {
             let count = 0;
             qixEntities.forEach(qix => {
-                if (isPointInPolygon(qix.x, qix.y, area)) {
+                if (isPointInPolygon(qix.x, qix.y, points)) {
                     count++;
                 }
             });
