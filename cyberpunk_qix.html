@@ -1,0 +1,873 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Cyberpunk Qix</title>
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Orbitron:wght@400;700;900&display=swap');
+        
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+        
+        body {
+            background: radial-gradient(ellipse at center, #1a0033 0%, #000011 100%);
+            font-family: 'Orbitron', monospace;
+            color: #00ffff;
+            overflow: hidden;
+            height: 100vh;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+        }
+        
+        .game-container {
+            position: relative;
+            border: 3px solid #ff00ff;
+            border-radius: 10px;
+            box-shadow: 
+                0 0 20px #ff00ff,
+                inset 0 0 20px rgba(255, 0, 255, 0.1);
+            background: rgba(0, 0, 20, 0.8);
+        }
+        
+        canvas {
+            display: block;
+            background: transparent;
+        }
+        
+        .hud {
+            position: absolute;
+            top: -50px;
+            left: 0;
+            right: 0;
+            display: flex;
+            justify-content: space-between;
+            font-size: 18px;
+            font-weight: 700;
+            text-shadow: 0 0 10px currentColor;
+        }
+        
+        .score {
+            color: #00ff00;
+        }
+        
+        .lives {
+            color: #ff6600;
+        }
+        
+        .percentage {
+            color: #ffff00;
+        }
+        
+        .instructions {
+            position: absolute;
+            bottom: -80px;
+            left: 0;
+            right: 0;
+            text-align: center;
+            font-size: 14px;
+            color: #888;
+            line-height: 1.4;
+        }
+        
+        .game-over {
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            background: rgba(0, 0, 0, 0.9);
+            padding: 30px;
+            border-radius: 15px;
+            border: 2px solid #ff00ff;
+            text-align: center;
+            box-shadow: 0 0 30px #ff00ff;
+            display: none;
+        }
+        
+        .game-over h2 {
+            color: #ff00ff;
+            margin-bottom: 15px;
+            font-size: 24px;
+            text-shadow: 0 0 15px currentColor;
+        }
+        
+        .restart-btn {
+            background: linear-gradient(45deg, #ff00ff, #00ffff);
+            border: none;
+            padding: 12px 24px;
+            color: #000;
+            font-family: 'Orbitron', monospace;
+            font-weight: 700;
+            cursor: pointer;
+            border-radius: 8px;
+            margin-top: 15px;
+            transition: all 0.3s;
+        }
+        
+        .restart-btn:hover {
+            transform: scale(1.05);
+            box-shadow: 0 0 20px rgba(255, 0, 255, 0.8);
+        }
+    </style>
+</head>
+<body>
+    <div class="game-container">
+        <div class="hud">
+            <div class="score">SCORE: <span id="score">0</span></div>
+            <div class="percentage">AREA: <span id="percentage">0</span>%</div>
+            <div class="lives">LIVES: <span id="lives">3</span></div>
+        </div>
+        <canvas id="gameCanvas" width="800" height="600"></canvas>
+        <div class="instructions">
+            Use ARROW KEYS or WASD to move • Draw lines to claim territory • Avoid the Qix and sparx • Claim 75% to win level
+        </div>
+        <div class="game-over" id="gameOver">
+            <h2>GAME OVER</h2>
+            <p>Final Score: <span id="finalScore">0</span></p>
+            <button class="restart-btn" onclick="restartGame()">RESTART</button>
+        </div>
+    </div>
+
+    <script>
+        const canvas = document.getElementById('gameCanvas');
+        const ctx = canvas.getContext('2d');
+        
+        // Game state
+        let gameState = {
+            score: 0,
+            lives: 3,
+            level: 1,
+            gameOver: false,
+            claimedArea: 0
+        };
+        
+        // Player
+        const player = {
+            x: 0,
+            y: 300,
+            size: 6,
+            speed: 3,
+            onBorder: true,
+            trail: [],
+            drawing: false
+        };
+        
+        // Qix entities
+        const qixEntities = [];
+        const sparx = [];
+        
+        // Game boundaries and claimed areas
+        const boundaries = [];
+        const claimedAreas = [];
+        let totalGameArea = canvas.width * canvas.height;
+        
+        // Initialize game
+        function init() {
+            // Create border
+            boundaries.push({
+                points: [
+                    {x: 0, y: 0}, {x: canvas.width, y: 0},
+                    {x: canvas.width, y: canvas.height}, {x: 0, y: canvas.height}
+                ],
+                closed: true
+            });
+            
+            // Create Qix
+            for (let i = 0; i < 2; i++) {
+                qixEntities.push({
+                    x: canvas.width/2 + Math.random() * 200 - 100,
+                    y: canvas.height/2 + Math.random() * 200 - 100,
+                    vx: (Math.random() - 0.5) * 4,
+                    vy: (Math.random() - 0.5) * 4,
+                    trail: [],
+                    color: `hsl(${Math.random() * 360}, 100%, 50%)`
+                });
+            }
+            
+            // Create sparx on outer boundary
+            sparx.push({
+                x: 0,
+                y: 0,
+                speed: 2,
+                direction: 1,
+                boundaryIndex: 0,
+                position: 0
+            });
+            
+            // Add second sparx moving in opposite direction
+            sparx.push({
+                x: canvas.width,
+                y: 0,
+                speed: 2,
+                direction: -1,
+                boundaryIndex: 0,
+                position: canvas.width
+            });
+            
+            gameLoop();
+        }
+        
+        // Input handling
+        const keys = {};
+        document.addEventListener('keydown', (e) => {
+            keys[e.key.toLowerCase()] = true;
+        });
+        document.addEventListener('keyup', (e) => {
+            keys[e.key.toLowerCase()] = false;
+        });
+        
+        function updatePlayer() {
+            let newX = player.x;
+            let newY = player.y;
+            
+            if (keys['arrowleft'] || keys['a']) newX -= player.speed;
+            if (keys['arrowright'] || keys['d']) newX += player.speed;
+            if (keys['arrowup'] || keys['w']) newY -= player.speed;
+            if (keys['arrowdown'] || keys['s']) newY += player.speed;
+            
+            // Check if moving from border
+            if (player.onBorder && (newX !== player.x || newY !== player.y)) {
+                if (!isOnBorder(newX, newY)) {
+                    player.drawing = true;
+                    player.onBorder = false;
+                    player.trail = [{x: player.x, y: player.y}];
+                }
+            }
+            
+            // Check if returning to border while drawing
+            if (player.drawing && isOnBorder(newX, newY)) {
+                player.trail.push({x: newX, y: newY});
+                
+                // Complete the area capture
+                completeAreaCapture();
+                
+                player.drawing = false;
+                player.onBorder = true;
+                player.trail = [];
+            }
+            
+            // Update position if valid
+            if (isValidMove(newX, newY)) {
+                player.x = newX;
+                player.y = newY;
+                
+                if (player.drawing) {
+                    player.trail.push({x: player.x, y: player.y});
+                }
+            }
+        }
+        
+        function completeAreaCapture() {
+            if (player.trail.length < 3) return;
+            
+            // Find where we started and ended
+            const startPoint = player.trail[0];
+            const endPoint = player.trail[player.trail.length - 1];
+            
+            // Get the boundary path to close the shape
+            const boundaryPath = getBoundaryConnectionPath(startPoint, endPoint);
+            
+            // Create complete polygon
+            const completePolygon = [...player.trail, ...boundaryPath];
+            
+            if (completePolygon.length >= 3) {
+                // Check if this creates a valid new area (not inside existing claimed areas)
+                if (!isPolygonInsideClaimedArea(completePolygon)) {
+                    // Determine which areas this polygon splits and claim the appropriate one
+                    const newArea = determineAreaToClaim(completePolygon);
+                    
+                    if (newArea) {
+                        claimedAreas.push({
+                            points: newArea,
+                            closed: true
+                        });
+                        
+                        const polygonArea = calculatePolygonArea(newArea);
+                        calculateClaimedPercentage();
+                        gameState.score += Math.floor(polygonArea / 50);
+                        
+                        // Check win condition
+                        if (gameState.claimedArea >= 75) {
+                            nextLevel();
+                        }
+                    }
+                }
+            }
+        }
+        
+        function getBoundaryConnectionPath(startPoint, endPoint) {
+            // Find which boundary or claimed area the points are on
+            const startBoundary = findPointBoundary(startPoint);
+            const endBoundary = findPointBoundary(endPoint);
+            
+            if (!startBoundary || !endBoundary) return [];
+            
+            // If both points are on the same boundary, connect along that boundary
+            if (startBoundary.index === endBoundary.index && startBoundary.type === endBoundary.type) {
+                return getPathAlongBoundary(startBoundary, startPoint, endPoint);
+            }
+            
+            // Different boundaries - for now, simple connection
+            // In full Qix, this would involve complex boundary traversal
+            return [];
+        }
+        
+        function findPointBoundary(point) {
+            const tolerance = 12;
+            
+            // Check outer boundary first
+            if (isPointOnOuterBoundary(point, tolerance)) {
+                return { type: 'outer', index: 0, boundary: getOuterBoundary() };
+            }
+            
+            // Check claimed area boundaries
+            for (let i = 0; i < claimedAreas.length; i++) {
+                if (isPointOnPath(point.x, point.y, claimedAreas[i].points, tolerance)) {
+                    return { type: 'claimed', index: i, boundary: claimedAreas[i].points };
+                }
+            }
+            
+            return null;
+        }
+        
+        function isPointOnOuterBoundary(point, tolerance) {
+            return (Math.abs(point.x) <= tolerance || 
+                    Math.abs(point.x - canvas.width) <= tolerance || 
+                    Math.abs(point.y) <= tolerance || 
+                    Math.abs(point.y - canvas.height) <= tolerance);
+        }
+        
+        function getOuterBoundary() {
+            return [
+                {x: 0, y: 0}, {x: canvas.width, y: 0},
+                {x: canvas.width, y: canvas.height}, {x: 0, y: canvas.height}
+            ];
+        }
+        
+        function getPathAlongBoundary(boundaryInfo, startPoint, endPoint) {
+            if (boundaryInfo.type === 'outer') {
+                return getPathAlongOuterBoundary(startPoint, endPoint);
+            } else {
+                // For claimed areas, return empty for now (direct connection)
+                return [];
+            }
+        }
+        
+        function getPathAlongOuterBoundary(startPoint, endPoint) {
+            // Determine edges and create path
+            const startEdge = getPointEdge(startPoint);
+            const endEdge = getPointEdge(endPoint);
+            
+            if (startEdge === endEdge) {
+                return []; // Direct connection on same edge
+            }
+            
+            // Add corner points between edges
+            const path = [];
+            const corners = [
+                {x: 0, y: 0},           // top-left (0)
+                {x: canvas.width, y: 0}, // top-right (1)
+                {x: canvas.width, y: canvas.height}, // bottom-right (2)
+                {x: 0, y: canvas.height} // bottom-left (3)
+            ];
+            
+            const edgeToCorner = {
+                'top': [0, 1],
+                'right': [1, 2], 
+                'bottom': [2, 3],
+                'left': [3, 0]
+            };
+            
+            const startCorners = edgeToCorner[startEdge];
+            const endCorners = edgeToCorner[endEdge];
+            
+            // Find shortest path between edge corners
+            // This is simplified - should choose the shorter path around the rectangle
+            if (startCorners && endCorners) {
+                // Simple case: add one connecting corner if needed
+                const sharedCorner = startCorners.find(c => endCorners.includes(c));
+                if (!sharedCorner) {
+                    // No shared corner, need to go around
+                    path.push(corners[startCorners[1]]); // End corner of start edge
+                }
+            }
+            
+            return path;
+        }
+        
+        function isPolygonInsideClaimedArea(polygon) {
+            // Check if the polygon is entirely within any existing claimed area
+            return claimedAreas.some(area => {
+                return polygon.every(point => isPointInPolygon(point.x, point.y, area.points));
+            });
+        }
+        
+        function determineAreaToClaim(polygon) {
+            // For simplified version, return the polygon itself
+            // In full Qix, this would analyze which side of the line contains fewer Qix
+            
+            // Basic validation: make sure polygon has reasonable area
+            const area = calculatePolygonArea(polygon);
+            if (area < 100) return null; // Too small
+            
+            return polygon;
+        }
+        
+        function getPointEdge(point) {
+            const tolerance = 10;
+            
+            if (Math.abs(point.y) <= tolerance) return 'top';
+            if (Math.abs(point.x - canvas.width) <= tolerance) return 'right';
+            if (Math.abs(point.y - canvas.height) <= tolerance) return 'bottom';
+            if (Math.abs(point.x) <= tolerance) return 'left';
+            
+            // Find closest edge if not clearly on one
+            const distances = [
+                {edge: 'top', dist: point.y},
+                {edge: 'right', dist: canvas.width - point.x},
+                {edge: 'bottom', dist: canvas.height - point.y},
+                {edge: 'left', dist: point.x}
+            ];
+            
+            return distances.reduce((min, curr) => curr.dist < min.dist ? curr : min).edge;
+        }
+        
+        function isOnBorder(x, y) {
+            const tolerance = 8;
+            // Check canvas boundaries
+            if (x <= tolerance || x >= canvas.width - tolerance || 
+                y <= tolerance || y >= canvas.height - tolerance) {
+                return true;
+            }
+            // Check claimed area boundaries
+            return claimedAreas.some(area => isPointOnPath(x, y, area.points, tolerance));
+        }
+        
+        function isValidMove(x, y) {
+            return x >= 0 && x <= canvas.width && y >= 0 && y <= canvas.height;
+        }
+        
+        function isPointOnPath(x, y, points, tolerance = 2) {
+            for (let i = 0; i < points.length; i++) {
+                const p1 = points[i];
+                const p2 = points[(i + 1) % points.length];
+                const dist = distanceToLineSegment(x, y, p1.x, p1.y, p2.x, p2.y);
+                if (dist <= tolerance) return true;
+            }
+            return false;
+        }
+        
+        function distanceToLineSegment(px, py, x1, y1, x2, y2) {
+            const dx = x2 - x1;
+            const dy = y2 - y1;
+            const length = Math.sqrt(dx * dx + dy * dy);
+            if (length === 0) return Math.sqrt((px - x1) ** 2 + (py - y1) ** 2);
+            
+            const t = Math.max(0, Math.min(1, ((px - x1) * dx + (py - y1) * dy) / (length * length)));
+            const projX = x1 + t * dx;
+            const projY = y1 + t * dy;
+            return Math.sqrt((px - projX) ** 2 + (py - projY) ** 2);
+        }
+        
+        function calculateClaimedPercentage() {
+            // Simplified calculation - count pixels inside claimed areas
+            let claimedPixels = 0;
+            const sampleRate = 4; // Sample every 4th pixel for performance
+            
+            for (let x = 0; x < canvas.width; x += sampleRate) {
+                for (let y = 0; y < canvas.height; y += sampleRate) {
+                    if (isPointInClaimedArea(x, y)) {
+                        claimedPixels++;
+                    }
+                }
+            }
+            
+            gameState.claimedArea = Math.floor((claimedPixels * sampleRate * sampleRate / totalGameArea) * 100);
+        }
+        
+        function isPointInClaimedArea(x, y) {
+            return claimedAreas.some(area => isPointInPolygon(x, y, area.points));
+        }
+        
+        function isPointInPolygon(x, y, points) {
+            let inside = false;
+            for (let i = 0, j = points.length - 1; i < points.length; j = i++) {
+                if ((points[i].y > y) !== (points[j].y > y) &&
+                    x < (points[j].x - points[i].x) * (y - points[i].y) / (points[j].y - points[i].y) + points[i].x) {
+                    inside = !inside;
+                }
+            }
+            return inside;
+        }
+        
+        function updateQix() {
+            qixEntities.forEach(qix => {
+                // Store previous position for collision handling
+                const prevX = qix.x;
+                const prevY = qix.y;
+                
+                // Update position
+                qix.x += qix.vx;
+                qix.y += qix.vy;
+                
+                // Check if Qix would enter a claimed area
+                if (isPointInClaimedArea(qix.x, qix.y)) {
+                    // Reverse direction and stay out of claimed area
+                    qix.x = prevX;
+                    qix.y = prevY;
+                    qix.vx *= -1;
+                    qix.vy *= -1;
+                    qix.x += qix.vx;
+                    qix.y += qix.vy;
+                }
+                
+                // Bounce off walls
+                if (qix.x <= 20 || qix.x >= canvas.width - 20) {
+                    qix.vx *= -1;
+                    qix.x = Math.max(20, Math.min(canvas.width - 20, qix.x));
+                }
+                if (qix.y <= 20 || qix.y >= canvas.height - 20) {
+                    qix.vy *= -1;
+                    qix.y = Math.max(20, Math.min(canvas.height - 20, qix.y));
+                }
+                
+                // Add random movement variation
+                if (Math.random() < 0.02) {
+                    qix.vx += (Math.random() - 0.5) * 0.5;
+                    qix.vy += (Math.random() - 0.5) * 0.5;
+                    
+                    // Limit speed
+                    const speed = Math.sqrt(qix.vx * qix.vx + qix.vy * qix.vy);
+                    if (speed > 4) {
+                        qix.vx = (qix.vx / speed) * 4;
+                        qix.vy = (qix.vy / speed) * 4;
+                    }
+                }
+                
+                // Add to trail
+                qix.trail.push({x: qix.x, y: qix.y});
+                if (qix.trail.length > 20) qix.trail.shift();
+                
+                // Check collision with player trail
+                if (player.drawing) {
+                    player.trail.forEach(point => {
+                        const dist = Math.sqrt((qix.x - point.x) ** 2 + (qix.y - point.y) ** 2);
+                        if (dist < 15) {
+                            loseLife();
+                        }
+                    });
+                }
+                
+                // Check collision with player
+                const distToPlayer = Math.sqrt((qix.x - player.x) ** 2 + (qix.y - player.y) ** 2);
+                if (distToPlayer < 20 && !player.onBorder) {
+                    loseLife();
+                }
+            });
+        }
+        
+        function updateSparx() {
+            sparx.forEach(spark => {
+                const prevPos = spark.position;
+                
+                // Move along current boundary
+                spark.position += spark.speed * spark.direction;
+                
+                // Get current boundary info
+                const boundary = getCurrentBoundary(spark);
+                if (!boundary) return;
+                
+                const boundaryLength = getBoundaryLength(boundary);
+                
+                // Wrap around boundary
+                if (spark.position >= boundaryLength) {
+                    spark.position = 0;
+                } else if (spark.position < 0) {
+                    spark.position = boundaryLength - 1;
+                }
+                
+                // Update x,y coordinates based on boundary
+                const coords = getBoundaryCoordinates(boundary, spark.position);
+                spark.x = coords.x;
+                spark.y = coords.y;
+                
+                // Check collision with player
+                const distToPlayer = Math.sqrt((spark.x - player.x) ** 2 + (spark.y - player.y) ** 2);
+                if (distToPlayer < 15) {
+                    loseLife();
+                }
+            });
+        }
+        
+        function getCurrentBoundary(spark) {
+            // For now, sparx move on outer boundary and claimed area boundaries
+            // This is simplified - in a full implementation, sparx would choose boundaries
+            if (spark.boundaryIndex === undefined) spark.boundaryIndex = 0;
+            
+            if (spark.boundaryIndex === 0) {
+                // Outer boundary
+                return {
+                    type: 'outer',
+                    points: [
+                        {x: 0, y: 0}, {x: canvas.width, y: 0},
+                        {x: canvas.width, y: canvas.height}, {x: 0, y: canvas.height}
+                    ]
+                };
+            } else if (claimedAreas.length > 0) {
+                // Move on a claimed area boundary
+                const areaIndex = (spark.boundaryIndex - 1) % claimedAreas.length;
+                return {
+                    type: 'claimed',
+                    points: claimedAreas[areaIndex].points
+                };
+            }
+            
+            return null;
+        }
+        
+        function getBoundaryLength(boundary) {
+            let length = 0;
+            for (let i = 0; i < boundary.points.length; i++) {
+                const p1 = boundary.points[i];
+                const p2 = boundary.points[(i + 1) % boundary.points.length];
+                length += Math.sqrt((p2.x - p1.x) ** 2 + (p2.y - p1.y) ** 2);
+            }
+            return length;
+        }
+        
+        function getBoundaryCoordinates(boundary, position) {
+            let currentLength = 0;
+            
+            for (let i = 0; i < boundary.points.length; i++) {
+                const p1 = boundary.points[i];
+                const p2 = boundary.points[(i + 1) % boundary.points.length];
+                const segmentLength = Math.sqrt((p2.x - p1.x) ** 2 + (p2.y - p1.y) ** 2);
+                
+                if (position <= currentLength + segmentLength) {
+                    // Position is on this segment
+                    const t = (position - currentLength) / segmentLength;
+                    return {
+                        x: p1.x + t * (p2.x - p1.x),
+                        y: p1.y + t * (p2.y - p1.y)
+                    };
+                }
+                
+                currentLength += segmentLength;
+            }
+            
+            // Fallback to first point
+            return boundary.points[0];
+        }
+        
+        function loseLife() {
+            gameState.lives--;
+            player.drawing = false;
+            player.onBorder = true;
+            player.trail = [];
+            player.x = 0;
+            player.y = 300;
+            
+            if (gameState.lives <= 0) {
+                endGame();
+            }
+        }
+        
+        function nextLevel() {
+            gameState.level++;
+            gameState.claimedArea = 0;
+            claimedAreas.length = 0;
+            
+            // Add more Qix
+            qixEntities.push({
+                x: canvas.width/2 + Math.random() * 200 - 100,
+                y: canvas.height/2 + Math.random() * 200 - 100,
+                vx: (Math.random() - 0.5) * 5,
+                vy: (Math.random() - 0.5) * 5,
+                trail: [],
+                color: `hsl(${Math.random() * 360}, 100%, 50%)`
+            });
+            
+            // Reset player to boundary
+            player.x = 0;
+            player.y = 300;
+            player.onBorder = true;
+            player.drawing = false;
+            player.trail = [];
+        }
+        
+        function endGame() {
+            gameState.gameOver = true;
+            document.getElementById('finalScore').textContent = gameState.score;
+            document.getElementById('gameOver').style.display = 'block';
+        }
+        
+        function restartGame() {
+            gameState = {
+                score: 0,
+                lives: 3,
+                level: 1,
+                gameOver: false,
+                claimedArea: 0
+            };
+            
+            player.x = 0;
+            player.y = 300;
+            player.onBorder = true;
+            player.drawing = false;
+            player.trail = [];
+            
+            qixEntities.length = 0;
+            claimedAreas.length = 0;
+            sparx.length = 0;
+            
+            document.getElementById('gameOver').style.display = 'none';
+            init();
+        }
+        
+        function countQixInArea(area) {
+            let count = 0;
+            qixEntities.forEach(qix => {
+                if (isPointInPolygon(qix.x, qix.y, area)) {
+                    count++;
+                }
+            });
+            return count;
+        }
+        
+        function calculatePolygonArea(points) {
+            let area = 0;
+            for (let i = 0; i < points.length; i++) {
+                const j = (i + 1) % points.length;
+                area += points[i].x * points[j].y;
+                area -= points[j].x * points[i].y;
+            }
+            return Math.abs(area) / 2;
+        }
+        
+        function render() {
+            // Clear canvas with cyberpunk background effect
+            ctx.fillStyle = 'rgba(0, 0, 20, 0.1)';
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+            
+            // Draw grid effect
+            ctx.strokeStyle = 'rgba(0, 255, 255, 0.1)';
+            ctx.lineWidth = 1;
+            for (let x = 0; x < canvas.width; x += 50) {
+                ctx.beginPath();
+                ctx.moveTo(x, 0);
+                ctx.lineTo(x, canvas.height);
+                ctx.stroke();
+            }
+            for (let y = 0; y < canvas.height; y += 50) {
+                ctx.beginPath();
+                ctx.moveTo(0, y);
+                ctx.lineTo(canvas.width, y);
+                ctx.stroke();
+            }
+            
+            // Draw borders
+            ctx.strokeStyle = '#00ffff';
+            ctx.lineWidth = 3;
+            ctx.strokeRect(0, 0, canvas.width, canvas.height);
+            
+            // Draw claimed areas
+            claimedAreas.forEach(area => {
+                ctx.fillStyle = 'rgba(0, 255, 0, 0.2)';
+                ctx.strokeStyle = '#00ff00';
+                ctx.lineWidth = 2;
+                
+                ctx.beginPath();
+                area.points.forEach((point, i) => {
+                    if (i === 0) ctx.moveTo(point.x, point.y);
+                    else ctx.lineTo(point.x, point.y);
+                });
+                ctx.closePath();
+                ctx.fill();
+                ctx.stroke();
+            });
+            
+            // Draw player trail
+            if (player.trail.length > 0) {
+                ctx.strokeStyle = '#ffff00';
+                ctx.lineWidth = 3;
+                ctx.shadowColor = '#ffff00';
+                ctx.shadowBlur = 10;
+                
+                ctx.beginPath();
+                player.trail.forEach((point, i) => {
+                    if (i === 0) ctx.moveTo(point.x, point.y);
+                    else ctx.lineTo(point.x, point.y);
+                });
+                ctx.stroke();
+                ctx.shadowBlur = 0;
+            }
+            
+            // Draw Qix entities
+            qixEntities.forEach(qix => {
+                // Draw trail
+                ctx.strokeStyle = qix.color;
+                ctx.lineWidth = 2;
+                ctx.shadowColor = qix.color;
+                ctx.shadowBlur = 15;
+                
+                ctx.beginPath();
+                qix.trail.forEach((point, i) => {
+                    if (i === 0) ctx.moveTo(point.x, point.y);
+                    else ctx.lineTo(point.x, point.y);
+                });
+                ctx.stroke();
+                
+                // Draw main body
+                ctx.fillStyle = qix.color;
+                ctx.beginPath();
+                ctx.arc(qix.x, qix.y, 8, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.shadowBlur = 0;
+            });
+            
+            // Draw sparx
+            sparx.forEach(spark => {
+                ctx.fillStyle = '#ff6600';
+                ctx.shadowColor = '#ff6600';
+                ctx.shadowBlur = 10;
+                ctx.beginPath();
+                ctx.arc(spark.x, spark.y, 6, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.shadowBlur = 0;
+            });
+            
+            // Draw player
+            ctx.fillStyle = player.onBorder ? '#00ffff' : '#ffff00';
+            ctx.shadowColor = ctx.fillStyle;
+            ctx.shadowBlur = 15;
+            ctx.beginPath();
+            ctx.arc(player.x, player.y, player.size, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.shadowBlur = 0;
+            
+            // Update HUD
+            document.getElementById('score').textContent = gameState.score;
+            document.getElementById('lives').textContent = gameState.lives;
+            document.getElementById('percentage').textContent = gameState.claimedArea;
+        }
+        
+        function gameLoop() {
+            if (!gameState.gameOver) {
+                updatePlayer();
+                updateQix();
+                updateSparx();
+                render();
+                requestAnimationFrame(gameLoop);
+            }
+        }
+        
+        // Start the game
+        init();
+    </script>
+</body>
+</html>
